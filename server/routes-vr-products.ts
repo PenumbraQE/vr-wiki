@@ -13,25 +13,39 @@ export function registerVRProductRoutes(app: Express) {
         return res.status(400).json({ message: 'Invalid section ID' });
       }
 
-      // Use in-memory storage instead of database
-      const allVRSections = await storage.getAllVRSections();
-      const allProducts = await storage.getAllProducts();
-      
-      // Find section by ID or sectionId string
-      const section = allVRSections.find(s => 
-        s.id.toString() === sectionIdentifier || 
-        s.sectionId === sectionIdentifier
-      );
+      // Use enhanced VR sections from database and products from storage
+      try {
+        const { db } = await import("./db");
+        const { enhancedVRSections } = await import("@shared/schema");
+        
+        console.log('🔄 Loading enhanced VR sections from database...');
+        const allVRSections = await db.select().from(enhancedVRSections);
+        const allProducts = await storage.getAllProducts();
+        
+        console.log(`📊 Loaded ${allVRSections.length} VR sections, ${allProducts.length} products`);
+        
+        // Debug: log available sections
+        console.log(`🔍 Looking for section: "${sectionIdentifier}"`);
+        console.log(`📚 Available sections: ${allVRSections.slice(0, 3).map(s => `${s.id}:${s.sectionId}`).join(', ')}...`);
+        
+        // Find section by ID or sectionId string
+        const section = allVRSections.find(s => 
+          s.id.toString() === sectionIdentifier || 
+          s.sectionId === sectionIdentifier
+        );
 
-      if (!section) {
-        return res.status(404).json({ message: 'VR section not found' });
-      }
+        if (!section) {
+          console.log(`❌ Section "${sectionIdentifier}" not found in ${allVRSections.length} sections`);
+          return res.status(404).json({ message: 'VR section not found' });
+        }
+        
+        console.log(`✅ Found section: ${section.sectionId} - ${section.title}`);
       
-      // True fuzzy matching based on text similarity
-      if (section.application) {
-        const { FuzzyMatcher } = await import('./fuzzy-matcher');
-        let matches = FuzzyMatcher.fuzzyMatchProducts(section.application, allProducts);
-        matches = FuzzyMatcher.applyExclusions(section.application, matches);
+      // Smart logic-based matching that understands VR application rules
+      const applicationText = section.rawApplication || section.application;
+      if (applicationText) {
+        const { SmartProductMatcher } = await import('./smart-product-matcher');
+        const matches = SmartProductMatcher.getMatchingProducts(applicationText, allProducts);
 
         const result = matches.map(match => ({
           id: match.product.id,
@@ -46,27 +60,26 @@ export function registerVRProductRoutes(app: Express) {
           coatingApplication: match.product.coatingApplication,
           dilator: match.product.dilator,
           createdAt: match.product.createdAt,
-          similarity: Math.round(match.similarity * 100),
+          confidence: match.confidence,
+          matchType: match.matchType,
           reasoning: match.reasoning
         }));
 
-        console.log(`🔍 Fuzzy Match for "${sectionIdentifier}":
-        📝 Application: "${section.application.substring(0, 60)}..."
-        📊 ${result.length} products with similarity > 10%
-        📈 Top similarity: ${result[0]?.similarity || 0}%
+        console.log(`🎯 Smart Match for "${sectionIdentifier}":
+        📝 Application: "${applicationText}"
+        📊 ${result.length} products matched
+        📈 Top confidence: ${result[0]?.confidence || 0}%
         `);
 
         res.json(result);
       } else {
-        // Fallback: return all products if no application text
-        const result = allProducts.map(product => ({
-          ...product,
-          relevanceScore: 30,
-          associationType: 'fallback',
-          notes: 'No application text available - showing all products',
-          matchValue: 'N/A'
-        }));
-        res.json(result);
+        // No application text - return empty array (no fallback)
+        console.log(`❌ No application text for "${sectionIdentifier}" - no matches`);
+        res.json([]);
+      }
+      } catch (dbError) {
+        console.error('Database error loading VR sections:', dbError);
+        return res.status(500).json({ message: 'Failed to load VR section data' });
       }
     } catch (error) {
       console.error('Error getting VR section products:', error);
